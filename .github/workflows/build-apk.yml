@@ -99,6 +99,7 @@ jobs:
       - name: Build Release APK
         run: |
           find "$PUB_CACHE/hosted" -name "build.gradle*" -exec sed -i "s/proguard-android\.txt/proguard-android-optimize.txt/g" {} + || true
+          find "$PUB_CACHE/hosted" -name "build.gradle*" -exec sed -i -E "s/compileSdk(Version)?[[:space:]]*=*[[:space:]]*3[0-4]/compileSdkVersion 35/g" {} + || true
           flutter build apk --release
 
       - name: Upload APK to Laravel backend
