@@ -1,0 +1,141 @@
+name: Build Client APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_id:
+        description: 'Laravel Build ID'
+        required: true
+        type: string
+      config_url:
+        description: 'URL to fetch build configuration JSON'
+        required: true
+        type: string
+      callback_url:
+        description: 'URL to upload built APK and status'
+        required: true
+        type: string
+      build_token:
+        description: 'Short-lived build authorization token'
+        required: true
+        type: string
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout template
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Fetch build configuration and icon
+        env:
+          BUILD_TOKEN: ${{ inputs.build_token }}
+          CONFIG_URL: ${{ inputs.config_url }}
+        run: |
+          echo "::add-mask::$BUILD_TOKEN"
+          curl -fsSL -H "Authorization: Bearer $BUILD_TOKEN" -H "Accept: application/json" "$CONFIG_URL" -o build_config.json
+
+          ICON_URL=$(jq -r '.icon_url // empty' build_config.json)
+          if [ -n "$ICON_URL" ]; then
+            curl -fsSL -H "Authorization: Bearer $BUILD_TOKEN" "$ICON_URL" -o assets/icon.png
+          fi
+
+      - name: Prepare Android signing keystore
+        id: keystore
+        run: |
+          KEYSTORE_B64=$(jq -r '.keystore_base64 // empty' build_config.json)
+          STORE_PASS=$(jq -r '.keystore_password' build_config.json)
+          KEY_ALIAS=$(jq -r '.key_alias' build_config.json)
+          KEY_PASS=$(jq -r '.key_password' build_config.json)
+          APP_NAME=$(jq -r '.app_name // "WebApp"' build_config.json | tr -dc '[:alnum:] ')
+
+          echo "::add-mask::$STORE_PASS"
+          echo "::add-mask::$KEY_PASS"
+
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > android/app/app-release.jks
+            echo "new_keystore=false" >> "$GITHUB_OUTPUT"
+          else
+            keytool -genkeypair -v \
+              -keystore android/app/app-release.jks \
+              -alias "$KEY_ALIAS" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass "$STORE_PASS" \
+              -keypass "$KEY_PASS" \
+              -dname "CN=${APP_NAME:-WebApp}, OU=Mobile, O=AppFactory, L=Cloud, ST=Cloud, C=US"
+            echo "new_keystore=true" >> "$GITHUB_OUTPUT"
+          fi
+
+          cat <<EOF > android/key.properties
+          storePassword=$STORE_PASS
+          keyPassword=$KEY_PASS
+          keyAlias=$KEY_ALIAS
+          storeFile=app-release.jks
+          EOF
+
+      - name: Install dependencies and configure app
+        run: |
+          flutter pub get
+          dart run tool/configure_app.dart build_config.json
+          dart run flutter_launcher_icons -f flutter_launcher_icons.yaml
+          dart run flutter_native_splash:create --path=flutter_native_splash.yaml
+
+      - name: Build Release APK
+        run: |
+          flutter build apk --release
+
+      - name: Upload APK to Laravel backend
+        if: success()
+        env:
+          BUILD_TOKEN: ${{ inputs.build_token }}
+          CALLBACK_URL: ${{ inputs.callback_url }}
+          NEW_KEYSTORE: ${{ steps.keystore.outputs.new_keystore }}
+        run: |
+          APK_PATH="build/app/outputs/flutter-apk/app-release.apk"
+          if [ "$NEW_KEYSTORE" = "true" ]; then
+            base64 -w 0 android/app/app-release.jks > keystore.b64
+            curl -fsSL -X POST \
+              -H "Authorization: Bearer $BUILD_TOKEN" \
+              -H "Accept: application/json" \
+              -F "status=success" \
+              -F "apk=@${APK_PATH}" \
+              -F "keystore_base64=<keystore.b64" \
+              "$CALLBACK_URL"
+          else
+            curl -fsSL -X POST \
+              -H "Authorization: Bearer $BUILD_TOKEN" \
+              -H "Accept: application/json" \
+              -F "status=success" \
+              -F "apk=@${APK_PATH}" \
+              "$CALLBACK_URL"
+          fi
+
+      - name: Report failure to Laravel backend
+        if: failure()
+        env:
+          BUILD_TOKEN: ${{ inputs.build_token }}
+          CALLBACK_URL: ${{ inputs.callback_url }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          curl -sS -X POST \
+            -H "Authorization: Bearer $BUILD_TOKEN" \
+            -H "Accept: application/json" \
+            -F "status=failed" \
+            -F "error_message=GitHub Actions build failed. See run: $RUN_URL" \
+            "$CALLBACK_URL" || true

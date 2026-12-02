@@ -1,0 +1,11 @@
+{
+  "appName": "URL Viewer",
+  "url": "https://example.com",
+  "primaryColor": "#2563EB",
+  "splashColor": "#FFFFFF",
+  "pullToRefresh": true,
+  "showProgressBar": true,
+  "enableZoom": false,
+  "fullscreen": false,
+  "openExternalLinksInBrowser": true
+}
