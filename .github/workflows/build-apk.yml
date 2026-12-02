@@ -77,14 +77,14 @@ jobs:
               -keysize 2048 \
               -validity 10000 \
               -storepass "$STORE_PASS" \
-              -keypass "$KEY_PASS" \
+              -keypass "$STORE_PASS" \
               -dname "CN=${APP_NAME:-WebApp}, OU=Mobile, O=AppFactory, L=Cloud, ST=Cloud, C=US"
             echo "new_keystore=true" >> "$GITHUB_OUTPUT"
           fi
 
           cat <<EOF > android/key.properties
           storePassword=$STORE_PASS
-          keyPassword=$KEY_PASS
+          keyPassword=$STORE_PASS
           keyAlias=$KEY_ALIAS
           storeFile=app-release.jks
           EOF
