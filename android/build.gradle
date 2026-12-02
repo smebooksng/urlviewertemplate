@@ -11,6 +11,11 @@ subprojects {
 }
 subprojects {
     project.evaluationDependsOn(":app")
+    plugins.withId("com.android.library") {
+        android {
+            compileSdk = 35
+        }
+    }
 }
 
 tasks.register("clean", Delete) {
