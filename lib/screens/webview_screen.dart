@@ -22,6 +22,7 @@ class _WebViewScreenState extends State<WebViewScreen> {
   PullToRefreshController? _pullToRefreshController;
 
   double _progress = 0;
+  bool _isLoading = true;
   bool _hasError = false;
   String _errorMessage = '';
   DateTime? _lastBackPressed;
@@ -163,6 +164,7 @@ class _WebViewScreenState extends State<WebViewScreen> {
                     onLoadStart: (controller, url) {
                       if (mounted) {
                         setState(() {
+                          _isLoading = true;
                           _hasError = false;
                         });
                       }
@@ -174,17 +176,26 @@ class _WebViewScreenState extends State<WebViewScreen> {
                       if (mounted) {
                         setState(() {
                           _progress = progress / 100.0;
+                          if (progress >= 95) {
+                            _isLoading = false;
+                          }
                         });
                       }
                     },
                     onLoadStop: (controller, url) {
                       _pullToRefreshController?.endRefreshing();
+                      if (mounted) {
+                        setState(() {
+                          _isLoading = false;
+                        });
+                      }
                     },
                     onReceivedError: (controller, request, error) {
                       _pullToRefreshController?.endRefreshing();
                       if (request.isForMainFrame ?? true) {
                         if (mounted) {
                           setState(() {
+                            _isLoading = false;
                             _hasError = true;
                             _errorMessage = error.description;
                           });
@@ -214,12 +225,20 @@ class _WebViewScreenState extends State<WebViewScreen> {
                         return NavigationActionPolicy.CANCEL;
                       }
 
+                      if (navigationAction.isForMainFrame && mounted) {
+                        setState(() {
+                          _isLoading = true;
+                        });
+                      }
+
                       return NavigationActionPolicy.ALLOW;
                     },
                     onDownloadStartRequest: (controller, downloadStartRequest) async {
                       await _launchExternal(downloadStartRequest.url);
                     },
                   ),
+                  if (widget.config.showProgressBar && _isLoading && !_hasError)
+                    _buildLoadingOverlay(),
                   if (_hasError) _buildErrorOverlay(),
                 ],
               ),
@@ -279,6 +298,49 @@ class _WebViewScreenState extends State<WebViewScreen> {
             ),
           ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildLoadingOverlay() {
+    return IgnorePointer(
+      child: Center(
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 18),
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(alpha: 0.94),
+            borderRadius: BorderRadius.circular(16),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.10),
+                blurRadius: 18,
+                offset: const Offset(0, 6),
+              ),
+            ],
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox(
+                width: 34,
+                height: 34,
+                child: CircularProgressIndicator(
+                  strokeWidth: 3.2,
+                  valueColor: AlwaysStoppedAnimation<Color>(widget.config.primaryColor),
+                ),
+              ),
+              const SizedBox(height: 12),
+              const Text(
+                'Loading...',
+                style: TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w500,
+                  color: Color(0xFF475569),
+                ),
+              ),
+            ],
+          ),
+        ),
       ),
     );
   }
