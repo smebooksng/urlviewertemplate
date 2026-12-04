@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -28,6 +29,7 @@ class _WebViewScreenState extends State<WebViewScreen> {
   DateTime? _lastBackPressed;
   late final String _baseHost;
   StreamSubscription<List<ConnectivityResult>>? _connectivitySub;
+  Timer? _loadingSafetyTimer;
 
   @override
   void initState() {
@@ -61,8 +63,23 @@ class _WebViewScreenState extends State<WebViewScreen> {
 
   @override
   void dispose() {
+    _loadingSafetyTimer?.cancel();
     _connectivitySub?.cancel();
     super.dispose();
+  }
+
+  void _setLoading(bool loading) {
+    _loadingSafetyTimer?.cancel();
+    if (loading) {
+      _loadingSafetyTimer = Timer(const Duration(seconds: 12), () {
+        if (mounted && _isLoading) {
+          setState(() => _isLoading = false);
+        }
+      });
+    }
+    if (mounted && _isLoading != loading) {
+      setState(() => _isLoading = loading);
+    }
   }
 
   void _reloadPage() {
@@ -143,6 +160,12 @@ class _WebViewScreenState extends State<WebViewScreen> {
                   InAppWebView(
                     initialUrlRequest: URLRequest(url: WebUri(widget.config.url)),
                     pullToRefreshController: _pullToRefreshController,
+                    initialUserScripts: UnmodifiableListView<UserScript>([
+                      UserScript(
+                        source: _interactiveBridgeScript,
+                        injectionTime: UserScriptInjectionTime.AT_DOCUMENT_END,
+                      ),
+                    ]),
                     initialSettings: InAppWebViewSettings(
                       javaScriptEnabled: true,
                       domStorageEnabled: true,
@@ -150,6 +173,7 @@ class _WebViewScreenState extends State<WebViewScreen> {
                       cacheEnabled: true,
                       allowFileAccess: true,
                       allowContentAccess: true,
+                      mixedContentMode: MixedContentMode.MIXED_CONTENT_ALWAYS_ALLOW,
                       mediaPlaybackRequiresUserGesture: false,
                       supportZoom: widget.config.enableZoom,
                       builtInZoomControls: widget.config.enableZoom,
@@ -160,42 +184,42 @@ class _WebViewScreenState extends State<WebViewScreen> {
                     ),
                     onWebViewCreated: (controller) {
                       _webViewController = controller;
+                      controller.addJavaScriptHandler(
+                        handlerName: 'appLoading',
+                        callback: (args) {
+                          final loading = args.isNotEmpty && args[0] == true;
+                          _setLoading(loading);
+                          return null;
+                        },
+                      );
                     },
                     onLoadStart: (controller, url) {
-                      if (mounted) {
-                        setState(() {
-                          _isLoading = true;
-                          _hasError = false;
-                        });
+                      _setLoading(true);
+                      if (mounted && _hasError) {
+                        setState(() => _hasError = false);
                       }
                     },
                     onProgressChanged: (controller, progress) {
                       if (progress == 100) {
                         _pullToRefreshController?.endRefreshing();
+                        _setLoading(false);
                       }
                       if (mounted) {
                         setState(() {
                           _progress = progress / 100.0;
-                          if (progress >= 95) {
-                            _isLoading = false;
-                          }
                         });
                       }
                     },
                     onLoadStop: (controller, url) {
                       _pullToRefreshController?.endRefreshing();
-                      if (mounted) {
-                        setState(() {
-                          _isLoading = false;
-                        });
-                      }
+                      _setLoading(false);
                     },
                     onReceivedError: (controller, request, error) {
                       _pullToRefreshController?.endRefreshing();
                       if (request.isForMainFrame ?? true) {
+                        _setLoading(false);
                         if (mounted) {
                           setState(() {
-                            _isLoading = false;
                             _hasError = true;
                             _errorMessage = error.description;
                           });
@@ -225,10 +249,8 @@ class _WebViewScreenState extends State<WebViewScreen> {
                         return NavigationActionPolicy.CANCEL;
                       }
 
-                      if (navigationAction.isForMainFrame && mounted) {
-                        setState(() {
-                          _isLoading = true;
-                        });
+                      if (navigationAction.isForMainFrame) {
+                        _setLoading(true);
                       }
 
                       return NavigationActionPolicy.ALLOW;
@@ -344,4 +366,107 @@ class _WebViewScreenState extends State<WebViewScreen> {
       ),
     );
   }
+
+  static const String _interactiveBridgeScript = r'''
+(function() {
+  if (window.__afBridgeInstalled) return;
+  window.__afBridgeInstalled = true;
+
+  function notifyLoading(state) {
+    try {
+      if (window.flutter_inappwebview && window.flutter_inappwebview.callHandler) {
+        window.flutter_inappwebview.callHandler('appLoading', !!state);
+      }
+    } catch (e) {}
+  }
+
+  // Fix Android WebView background-attachment: fixed rendering bug
+  function fixFixedBackgrounds() {
+    ['html', 'body'].forEach(function(sel) {
+      var el = document.querySelector(sel);
+      if (el) {
+        var cs = window.getComputedStyle(el);
+        if (cs.backgroundAttachment === 'fixed') {
+          el.style.setProperty('background-attachment', 'scroll', 'important');
+        }
+      }
+    });
+  }
+  fixFixedBackgrounds();
+
+  // Show spinner immediately on form submit (e.g. Login)
+  document.addEventListener('submit', function() {
+    notifyLoading(true);
+  }, true);
+
+  // Show spinner immediately on link or submit button tap
+  document.addEventListener('click', function(e) {
+    var target = e.target;
+    if (!target || !target.closest) return;
+
+    var link = target.closest('a[href]');
+    if (link) {
+      var href = (link.getAttribute('href') || '').trim();
+      var targetAttr = (link.getAttribute('target') || '').trim();
+      if (href && href !== '#' && !href.startsWith('#') &&
+          !href.toLowerCase().startsWith('javascript:') &&
+          targetAttr !== '_blank' && !link.hasAttribute('download')) {
+        notifyLoading(true);
+      }
+      return;
+    }
+
+    var btn = target.closest('button[type="submit"], input[type="submit"]');
+    if (btn && !btn.disabled) {
+      notifyLoading(true);
+    }
+  }, true);
+
+  window.addEventListener('beforeunload', function() {
+    notifyLoading(true);
+  });
+
+  // Track active AJAX / fetch requests (for SPAs / dynamic buttons)
+  var activeRequests = 0;
+  var showTimer = null;
+
+  function reqStart() {
+    activeRequests++;
+    if (activeRequests === 1) {
+      clearTimeout(showTimer);
+      showTimer = setTimeout(function() {
+        if (activeRequests > 0) notifyLoading(true);
+      }, 150);
+    }
+  }
+
+  function reqEnd() {
+    activeRequests = Math.max(0, activeRequests - 1);
+    if (activeRequests === 0) {
+      clearTimeout(showTimer);
+      notifyLoading(false);
+    }
+  }
+
+  if (window.fetch) {
+    var origFetch = window.fetch;
+    window.fetch = function() {
+      reqStart();
+      return origFetch.apply(this, arguments).then(
+        function(res) { reqEnd(); return res; },
+        function(err) { reqEnd(); throw err; }
+      );
+    };
+  }
+
+  if (window.XMLHttpRequest) {
+    var origSend = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.send = function() {
+      reqStart();
+      this.addEventListener('loadend', reqEnd, { once: true });
+      return origSend.apply(this, arguments);
+    };
+  }
+})();
+''';
 }
