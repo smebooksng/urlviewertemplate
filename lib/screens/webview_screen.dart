@@ -24,6 +24,7 @@ class _WebViewScreenState extends State<WebViewScreen> {
 
   double _progress = 0;
   bool _isLoading = true;
+  bool _isPageNavigating = true;
   bool _hasError = false;
   String _errorMessage = '';
   DateTime? _lastBackPressed;
@@ -188,12 +189,17 @@ class _WebViewScreenState extends State<WebViewScreen> {
                         handlerName: 'appLoading',
                         callback: (args) {
                           final loading = args.isNotEmpty && args[0] == true;
-                          _setLoading(loading);
+                          if (loading) {
+                            _setLoading(true);
+                          } else if (!_isPageNavigating) {
+                            _setLoading(false);
+                          }
                           return null;
                         },
                       );
                     },
                     onLoadStart: (controller, url) {
+                      _isPageNavigating = true;
                       _setLoading(true);
                       if (mounted && _hasError) {
                         setState(() => _hasError = false);
@@ -202,7 +208,9 @@ class _WebViewScreenState extends State<WebViewScreen> {
                     onProgressChanged: (controller, progress) {
                       if (progress == 100) {
                         _pullToRefreshController?.endRefreshing();
-                        _setLoading(false);
+                        if (!_isPageNavigating) {
+                          _setLoading(false);
+                        }
                       }
                       if (mounted) {
                         setState(() {
@@ -211,12 +219,14 @@ class _WebViewScreenState extends State<WebViewScreen> {
                       }
                     },
                     onLoadStop: (controller, url) {
+                      _isPageNavigating = false;
                       _pullToRefreshController?.endRefreshing();
                       _setLoading(false);
                     },
                     onReceivedError: (controller, request, error) {
                       _pullToRefreshController?.endRefreshing();
                       if (request.isForMainFrame ?? true) {
+                        _isPageNavigating = false;
                         _setLoading(false);
                         if (mounted) {
                           setState(() {
@@ -250,6 +260,7 @@ class _WebViewScreenState extends State<WebViewScreen> {
                       }
 
                       if (navigationAction.isForMainFrame) {
+                        _isPageNavigating = true;
                         _setLoading(true);
                       }
 
@@ -259,7 +270,7 @@ class _WebViewScreenState extends State<WebViewScreen> {
                       await _launchExternal(downloadStartRequest.url);
                     },
                   ),
-                  if (widget.config.showProgressBar && _isLoading && !_hasError)
+                  if (_isLoading && !_hasError)
                     _buildLoadingOverlay(),
                   if (_hasError) _buildErrorOverlay(),
                 ],
@@ -326,41 +337,44 @@ class _WebViewScreenState extends State<WebViewScreen> {
 
   Widget _buildLoadingOverlay() {
     return IgnorePointer(
-      child: Center(
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 18),
-          decoration: BoxDecoration(
-            color: Colors.white.withValues(alpha: 0.94),
-            borderRadius: BorderRadius.circular(16),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.10),
-                blurRadius: 18,
-                offset: const Offset(0, 6),
-              ),
-            ],
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              SizedBox(
-                width: 34,
-                height: 34,
-                child: CircularProgressIndicator(
-                  strokeWidth: 3.2,
-                  valueColor: AlwaysStoppedAnimation<Color>(widget.config.primaryColor),
+      child: Container(
+        color: Colors.black.withValues(alpha: 0.16),
+        child: Center(
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 26, vertical: 20),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(16),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.16),
+                  blurRadius: 20,
+                  offset: const Offset(0, 6),
                 ),
-              ),
-              const SizedBox(height: 12),
-              const Text(
-                'Loading...',
-                style: TextStyle(
-                  fontSize: 13,
-                  fontWeight: FontWeight.w500,
-                  color: Color(0xFF475569),
+              ],
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                SizedBox(
+                  width: 36,
+                  height: 36,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 3.5,
+                    valueColor: AlwaysStoppedAnimation<Color>(widget.config.primaryColor),
+                  ),
                 ),
-              ),
-            ],
+                const SizedBox(height: 12),
+                const Text(
+                  'Loading...',
+                  style: TextStyle(
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                    color: Color(0xFF334155),
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ),
